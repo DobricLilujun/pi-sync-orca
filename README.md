@@ -2,7 +2,7 @@
 
 See the pi runs Pi Web did not start — and keep out of their way.
 
-You start a long run in **Orca**, in another terminal, or from a script: `pi --mode rpc --session ~/.pi/agent/sessions/…/<id>.jsonl`. Then you open Pi Web in the browser, and that run is invisible: the session row says nothing is happening, the transcript stops wherever it was last loaded, and if you type into it, Pi Web starts its own agent over the same file. Two processes, two in-memory sessions, one `.jsonl`: the appends interleave and the branch forks under both.
+You start a long run in **Orca**, in another terminal, or from a script: `pi --mode rpc --session ~/.pi/agent/sessions/…/<id>.jsonl`. Then you open Pi Web in the browser, and that run is invisible: the session row says nothing is happening, the transcript stops wherever it was last loaded, and if you type into it, Pi Web starts its own agent over the same file. Two processes, two in-memory sessions, one `.jsonl`. Each one parents its entries to its own idea of the end of the conversation, so the tree forks under both and the next resume lands on whichever branch was written last; and when the second run opens a file that needs migrating, pi rewrites it from that run's own entries, which quietly deletes what the first run appended since.
 
 `pi-sync-orca` fixes that from inside pi, as a pi package. Nothing in Pi Web changes, and the same install works in the pi CLI, in Pi Web, and in a host like Orca.
 
@@ -115,7 +115,11 @@ Where neither the live directory nor a process table can be read, the panel says
 
 ## Where this should really live
 
-The clean fix for two processes appending to one `.jsonl` is a lock inside pi, held and checked by pi itself, which would protect the CLI, Orca and Pi Web at once — and the live journal belongs in pi for the same reason. This package is what is possible *today* with pi's extension API: a userland lock, plus a scan for the runs that predate it. If pi records "this session is open elsewhere" in a public way, `pi-sync-orca` will read that instead — the scan and the live directory sit behind one interface.
+The clean fix for two processes appending to one `.jsonl` is a claim inside pi, held and checked by pi itself, which would protect the CLI, Orca and Pi Web at once — and the live journal belongs in pi for the same reason.
+
+Upstream knows about this and has declined it four times, all closed `not_planned`: [#8300](https://github.com/earendil-works/pi/issues/8300), [#8848](https://github.com/earendil-works/pi/issues/8848), [#9596](https://github.com/earendil-works/pi/issues/9596), [#12266](https://github.com/earendil-works/pi/issues/12266). So this package is what is possible *today* with pi's extension API: a userland claim, plus a scan for the runs that predate it.
+
+What a package cannot do is stop a write it can see. pi's extension events cover prompts, compaction, fork and tree navigation, but nothing stands in front of `SessionManager._persist()` (an `appendFileSync`) or `_rewriteFile()` (an `openSync(file, "w")`, reached when a session file needs migrating) — and `session_start` fires only after the file has been loaded and migrated. That is the remaining hole this package cannot close, and the two primitives that would close it are set out in [docs/upstream-session-claims.md](docs/upstream-session-claims.md). If pi ever records "this session is open elsewhere" in a public way, `pi-sync-orca` will read that instead: the scan and the live directory sit behind one interface.
 
 ## Why a package rather than a Pi Web change
 
