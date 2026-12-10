@@ -82,4 +82,20 @@ jobs:
 
       - name: Publish to npm by OIDC trusted publishing
         if: env.HAS_NPM_TOKEN != 'true' 
-        run: npm publish --provenance --access public
+        run: |
+          set +e
+          npm publish --provenance --access public
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo
+            echo "npm refused this workflow's identity. On npmjs.com, package pi-sync-orca:"
+            echo "  Access -> Trusted Publisher -> GitHub Actions, with exactly:"
+            echo "    Owner type  User"
+            echo "    Owner       $GITHUB_REPOSITORY_OWNER"
+            echo "    Repository  ${GITHUB_REPOSITORY#*/}"
+            echo "    Workflow    .github/workflows/publish.yml  (file name: publish.yml; the display name '$GITHUB_WORKFLOW' is not what npm matches)"
+            echo "    Environment (leave empty)"
+            echo "    Events      Push"
+            echo "  See the printed claims above for what npm was shown. Then re-run this job."
+          fi
+          exit $status
