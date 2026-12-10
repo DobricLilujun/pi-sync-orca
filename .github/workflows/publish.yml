@@ -64,5 +64,18 @@ jobs:
       # token lives in the repository. npm refuses 2FA-bypass tokens for direct
       # publishing, so do not add NPM_TOKEN back — point the package's Trusted
       # Publisher at this repository and this file instead.
-      - name: Publish to npm
+      # Two ways in, and the workflow picks itself so a retry needs no edit:
+      # a token when NPM_TOKEN holds a working one, otherwise OIDC, where npm
+      # authenticates this workflow against the package's Trusted Publisher
+      # (Owner: DobricLilujun · Repository: pi-sync-orca · Workflow: publish.yml ·
+      # event: Push, from a tag · environment: none). npm refuses tokens that
+      # bypass 2FA, so a token here has to be a granular one that does not.
+      - name: Publish to npm with the configured token
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
+
+      - name: Publish to npm by OIDC trusted publishing
+        if: ${{ secrets.NPM_TOKEN == '' }}
         run: npm publish --provenance --access public
