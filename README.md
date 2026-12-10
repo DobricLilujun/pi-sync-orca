@@ -10,22 +10,43 @@ You start a long run in **Orca**, in another terminal, or from a script: `pi --m
 pi install npm:pi-sync-orca
 ```
 
-Then reload (`/reload` in Pi Web, restart pi).
+Then reload (`/reload` in Pi Web, restart pi). A run only publishes what it is doing if pi loaded this package when it started, so restart a run to bring it into view; a run that predates the install is still found the older way.
+
+## The idea
+
+Two halves, both inside pi's extension API:
+
+1. **A run says what it holds, and what it is doing.** Each pi that loads this package writes two small transient files under `<agent dir>/live/`:
+
+   ```
+   <session id>.lock.json    who holds this session file — pid, mode, host, folder, model, heartbeat
+   <session id>.ndjson       what it is doing — one short record per turn, tool call, result, reply chunk
+   ```
+
+   and removes them when it exits.
+
+2. **Any other pi reads them.** That gives a live watch of the other run, and a refusal, in a held session, of anything that would write to it.
+
+Because the running side declares itself, detection is exact rather than a guess from a command line, works wherever pi runs (no `/proc` needed), and covers sessions opened with `-c`, `-r` or `/resume`. The process-table scan stays as a fallback for a pi that publishes nothing.
 
 ## What you get
 
 ### `/orca-sessions` — a live view of every other pi run
 
-In Pi Web this opens as a right-panel tab; in the pi CLI it draws in place.
+In Pi Web this opens as a right-panel tab; in the pi CLI it draws in place; in a host with nothing to draw it answers in text, journal records included.
 
-- Every pi process on this machine outside your session, with the session file it holds, its folder, its `--mode`, its pid, when the file was last written and how big it is.
-- Click any one to read its **newest turns** — user prompts, replies, tool calls, tool results — read from disk. The other run is never touched, so a monitor can't disturb it.
-- It refreshes on its own, so an Orca run watched from Pi Web keeps moving.
-- **Ask agent** hands the path and its last turns to your own session's agent, so a supervising run can report on another.
+- Every pi run outside yours, marked `[live]` when it publishes its own journal and `[argv]` when it had to be found in the process table. A claim whose heartbeat went quiet, or whose pid is gone, is shown as stale, not alive.
+- Pick one and watch its **journal**: turns, tool calls with their arguments, results and errors, and reply chunks — appended as they arrive, not re-read from the session file.
+- For a run that publishes nothing, the same row falls back to its newest turns on disk.
+- **Ask agent** hands the path and what that run is doing to your own session's agent, so a supervising run can report on another.
+
+### The ticker above the composer
+
+While another run is live, a widget above the editor keeps a line for it — `lb-drift/logit-lens (rpc) · pid 136668 · tool bash command="pytest -q"`. The status line carries the short version (`2 pi elsewhere: …`, or `⚠ held by pid 136668` when it is *this* session that is held).
 
 ### The write guard — a held session is not written to from here
 
-When the session you are looking at is the file another pi process is appending to, `pi-sync-orca` says so in the session itself and refuses the things that would write:
+When the session you are looking at is the file another pi process is appending to, the package says so in the session itself and refuses the things that would write:
 
 | Attempt | Result |
 | --- | --- |
@@ -35,23 +56,22 @@ When the session you are looking at is the file another pi process is appending 
 | tree navigation | cancelled |
 | renaming, `/help`, read-only commands | allowed, so you are never stuck |
 
-The guard is deliberately not silent: every refusal names the pid and the file. Three settings, `block` (default), `warn` (say it, then send), `off`:
+Every refusal names the pid and the file. Three settings, `block` (default), `warn` (say it, then send), `off`:
 
 ```
 /orca-guard block | warn | off
 /orca-allow 15      # this session may write anyway, for 15 minutes
 ```
 
-### The status line
-
-The extension status bar shows what is running elsewhere — `⚠ held by pid 136668` when it is *this* session that is held, or `2 pi elsewhere: lb-drift/logit-lens, pi-web` — and clears itself when there is nothing to report.
+A claim that has gone stale — the run crashed, its terminal was closed, it was `kill -9`ed — stops blocking writes on its own.
 
 ### The `external_sessions` tool
 
 So an agent can answer "what is that other run doing?":
 
-- `action: list` — every pi process outside this session and the file it holds.
-- `action: peek, sessionFile` — the newest turns of one of them.
+- `action: list` — every pi run outside this session, what file it holds, and how it was found.
+- `action: live, sessionFile` — that run's journal: its turns, tools and results in order.
+- `action: peek, sessionFile` — its newest turns on disk, for a run that publishes nothing.
 
 The tool's instructions tell the model to read those files and never write them.
 
@@ -63,54 +83,57 @@ Optional file, `<agent dir>/sync-orca.json` (`~/.pi/agent/sync-orca.json` by def
 {
   "extraSessionDirs": ["/root/.pi/agent/sessions"],
   "guard": "block",
-  "refreshMs": 2000
+  "refreshMs": 2000,
+  "journal": true,
+  "deltas": true,
+  "heartbeatMs": 5000
 }
 ```
 
-`extraSessionDirs` is how you watch a second pi home on the same host — for example a Pi Web running as root next to one running as your user.
+- `journal: false` stops this run publishing, so a machine can watch others without being watched itself.
+- `deltas: false` leaves reply chunks out and keeps only turns, tools and results.
+- `extraSessionDirs` is how you watch a second pi home on the same host — for example a Pi Web running as root next to one running as your user.
 
 ## How it knows
 
-Nothing pi records says "this file is being written right now", so the answer comes from the process table:
+- Locks are read from `<agent dir>/live/`; a lock is a live claim while its heartbeat is recent **and** its pid still exists. A lock from another host (a shared home directory) is not treated as a run on this machine.
+- Two claims on one session file are recorded as a collision instead of hidden — that is the exact race the package exists to make visible.
+- Then the process table: every argv is read once per 1.5 s (`/proc/*/cmdline`, cached). A process counts when some token is a pi binary **and** `--session <path>` (or `--session-id <id>`, full or partial) lands strictly inside a pi sessions directory. A wrapper launcher (`orca-provider-exec -- pi --mode rpc …`) and the pi it starts collapse into one entry. A relative `--session` is resolved against that process's own cwd, and left unknown when the cwd is not readable — guessing which file a session is would be worse than saying nothing.
+- Your own pid is skipped: the session you are in is not an external run.
+- The newest turns come from the **end** of the `.jsonl` (bounded; every line in that file stands alone). pi's `SessionManager` is never opened on another process's file, because attaching a leaf to it is exactly the second-writer problem.
+- The journal is transient and bounded: it rotates to keep its newest half, and the panel says when records were dropped. The past is always in the session file.
 
-- Every argv on the machine is read once per 1.5 s (`/proc/*/cmdline`, cached).
-- A process counts when some token in its argv is a pi binary **and** `--session <path>` (or `--session-id <id>`) lands strictly inside a pi sessions directory. A wrapper launcher (`orca-provider-exec -- pi --mode rpc …`) and the pi it starts collapse into one entry.
-- A relative `--session` is resolved against that process's own cwd (`/proc/<pid>/cwd`), and is left unknown when the cwd is not readable — guessing which file a session is would be worse than saying nothing.
-- The newest turns come from reading the **end** of the `.jsonl` (bounded, and every line in that file is independent). pi's `SessionManager` is never opened on another process's file, because attaching a leaf to it is exactly the second-writer problem.
-- Your own pid is skipped: the session you are in is held by whoever opened it, not by a flag on its own command line.
-
-Where `/proc` cannot be read the scan returns nothing, and the panel says so out loud rather than claiming the machine is quiet.
+Where neither the live directory nor a process table can be read, the panel says so out loud rather than claiming the machine is quiet.
 
 ## Limits, stated plainly
 
-- **What can be identified.** A process counts when its argv names pi and a session: `--session <path>`, `--session <full or partial id>`, or `--session-id <id>`. That covers an orchestrated host such as Orca and a hand-typed `pi --session 01a257cb`.
-- **What cannot.** `pi -c`, `pi -r`, plain `pi` then `/resume`: those open a session without ever naming the file on the command line, and pi leaves no record of who has it open. They are simply not listed — and the panel and the tool say that in those words rather than implying the machine is quiet.
-- **Needs a readable process table.** Detection works on Linux. On macOS and Windows the package still loads, the commands still run, and the panel says "no readable process table" instead of "no runs".
-- **The guard protects the session it runs inside.** It refuses this session's prompts, compaction, fork, resume and tree navigation. It cannot stop a shell command, an editor, or a different program from writing that file, and it cannot stop the *other* process from writing — only pi itself could.
+- **A run publishes only if pi loaded this package when it started.** Otherwise it is found by its command line, which means `--session <path>`, `--session <full or partial id>` or `--session-id <id>` — and not `pi -c`, `pi -r`, or plain `pi` then `/resume`. Those are simply not listed, and the panel and the tool say that in those words.
+- **Live watching needs the lock; watching without it needs `/proc`.** Detection of publishing runs works on any platform pi runs on. The argv fallback needs a readable process table (Linux).
+- **The guard protects the session it runs inside.** It refuses this session's prompts, compaction, fork, resume and tree navigation. It cannot stop a shell command, an editor, or another program from writing that file, and it cannot stop the *other* process from writing — only pi itself could.
 - **A rename through Pi Web's session API is not covered**, since that write path bypasses pi's extension events.
+- **The journal is a window, not an archive.** It is bounded so that a long run cannot outgrow the messages a watch can carry; for what happened before the window, read the session file.
 
 ## Where this should really live
 
-The clean fix for two processes appending to one `.jsonl` is a lock inside pi, which would protect the CLI, Orca and Pi Web at once. This package is what is possible *today* with pi's extension API and a process table: it makes the common orchestrated case visible and safe, and it is honest about the cases it cannot see. If pi ever records "this session is open elsewhere" in a public way, `pi-sync-orca` will read that instead of guessing from argv — the scan is one function behind one interface.
+The clean fix for two processes appending to one `.jsonl` is a lock inside pi, held and checked by pi itself, which would protect the CLI, Orca and Pi Web at once — and the live journal belongs in pi for the same reason. This package is what is possible *today* with pi's extension API: a userland lock, plus a scan for the runs that predate it. If pi records "this session is open elsewhere" in a public way, `pi-sync-orca` will read that instead — the scan and the live directory sit behind one interface.
 
 ## Why a package rather than a Pi Web change
 
-Pi Web tracks only the sessions it holds in its own process, and upstream keeps Pi Web core deliberately thin. So instead of patching Pi Web, this lives in a package and uses pi's own extension API — events, tools, commands, `ctx.ui.custom`, and pi's one documented web-card channel. No core patch, the same behaviour in every pi host, and it can be removed without a trace.
+Pi Web tracks only the sessions it holds in its own process, and upstream keeps Pi Web core deliberately thin. So instead of patching Pi Web, this lives in a package and uses pi's own extension API — events, tools, commands, `ctx.ui.setWidget`, and pi's one documented web-card channel. No core patch, the same behaviour in every pi host, and it can be removed without a trace.
 
 ## Development
 
 ```bash
 npm install
 npm run typecheck
-npm test                     # 30 tests: the scan, the reader, the guard, the panel
-node scripts/live-check.mjs  # what the scan sees on this machine, right now
+npm test                     # 47 tests: the live layer, the scan, the reader, the guard, the panel
+node scripts/live-check.mjs  # what this machine shows right now, live claims and argv alike
 node scripts/e2e-rpc-check.mjs
+node scripts/e2e-live-check.mjs
 ```
 
-`e2e-rpc-check.mjs` is the honest one. It starts a real process whose argv holds a
-session file, opens a real `pi --mode rpc` session on that same file with this
-extension loaded, and sends a prompt over the wire — the path Pi Web itself uses.
-pi answers `{"disposition":"handled"}`: the prompt was refused. Kill the holder,
-send it again, and it is not refused. No mocks, no model, no network.
+`e2e-live-check.mjs` is the honest one for this version. It starts a real `pi --mode rpc` whose command line names no session at all, so nothing about it could be learned from the process table; a second real pi then finds it by its own claim, marks it live, and reads the records it published. Kill the first run and ask again: it is no longer presented as live. No mocks, no model, no network.
+
+`e2e-rpc-check.mjs` does the same for the guard: a held session answers a prompt with `{"disposition":"handled"}` — refused — and the same prompt goes through once the holder is gone.
 
 MIT licensed.

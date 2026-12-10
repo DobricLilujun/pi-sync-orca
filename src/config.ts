@@ -16,14 +16,23 @@ export type GuardMode = "block" | "warn" | "off";
 export interface SyncOrcaConfig {
   extraSessionDirs: string[];
   guard: GuardMode;
-  /** How often the open panel asks the process table again, in milliseconds. */
+  /** How often the open panel asks for what is new, in milliseconds. */
   refreshMs: number;
+  /** Publish this run's own lock and live journal, so others can watch it. */
+  journal: boolean;
+  /** Include throttled reply deltas in the live journal, for a streaming watch. */
+  deltas: boolean;
+  /** How often a running pi refreshes its own lock (its heartbeat). */
+  heartbeatMs: number;
 }
 
 export const DEFAULT_CONFIG: SyncOrcaConfig = {
   extraSessionDirs: [],
   guard: "block",
   refreshMs: 2000,
+  journal: true,
+  deltas: true,
+  heartbeatMs: 5000,
 };
 
 export const CONFIG_FILE_NAME = "sync-orca.json";
@@ -69,12 +78,24 @@ export function readConfig(agentDir: string): { config: SyncOrcaConfig; error?: 
     if (typeof record.refreshMs === "number" && record.refreshMs >= 500 && record.refreshMs <= 60_000) config.refreshMs = record.refreshMs;
     else notes.push("refreshMs must be between 500 and 60000; ignored");
   }
+  if (record.journal !== undefined) {
+    if (typeof record.journal === "boolean") config.journal = record.journal;
+    else notes.push("journal must be true or false; ignored");
+  }
+  if (record.deltas !== undefined) {
+    if (typeof record.deltas === "boolean") config.deltas = record.deltas;
+    else notes.push("deltas must be true or false; ignored");
+  }
+  if (record.heartbeatMs !== undefined) {
+    if (typeof record.heartbeatMs === "number" && record.heartbeatMs >= 1000 && record.heartbeatMs <= 60_000) config.heartbeatMs = record.heartbeatMs;
+    else notes.push("heartbeatMs must be between 1000 and 60000; ignored");
+  }
 
   return { config, ...(notes.length > 0 ? { error: notes.join("; ") } : {}), path: file };
 }
 
 /** Write the two settings the panel changes, keeping any key it does not know. */
-export function writeConfig(agentDir: string, patch: Partial<Pick<SyncOrcaConfig, "guard" | "refreshMs">>): { config: SyncOrcaConfig; error?: string } {
+export function writeConfig(agentDir: string, patch: Partial<SyncOrcaConfig>): { config: SyncOrcaConfig; error?: string } {
   const current = readConfig(agentDir);
   const next: SyncOrcaConfig = { ...current.config, ...patch };
   try {

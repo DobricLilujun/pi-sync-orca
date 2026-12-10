@@ -1,7 +1,7 @@
 {
   "name": "pi-sync-orca",
-  "version": "0.1.0",
-  "description": "See Orca's and any external `pi --session` run inside Pi Web: live read-only transcript, session list, and a guard that refuses concurrent writes to a session another pi process already holds.",
+  "version": "0.2.0",
+  "description": "Watch pi runs Pi Web did not start: each run publishes a lock and a live journal of its turns, tools and results, so any other pi can follow them and refuse to write a session another process already holds.",
   "type": "module",
   "license": "MIT",
   "author": "Lujun LI",

@@ -123,13 +123,20 @@ test("a session another pi process holds is read-only here, and stays inspectabl
     const listTool = pi.tools.find((tool) => tool.name === "external_sessions");
     assert.ok(listTool);
     const listed = await listTool.execute("t1", { action: "list" }, undefined, undefined, ctx);
-    assert.match(listed.content[0].text, /1 pi process elsewhere/);
+    assert.match(listed.content[0].text, /1 pi run elsewhere/);
     assert.match(listed.content[0].text, new RegExp(`pid ${holder.child.pid}`));
     assert.match(listed.content[0].text, /--mode rpc|mode=rpc/);
+
+    assert.match(listed.content[0].text, /argv\]/, "a run found only in the process table is marked as such");
 
     const peeked = await listTool.execute("t2", { action: "peek", sessionFile: env.sessionFile }, undefined, undefined, ctx);
     assert.match(peeked.content[0].text, /run the sweep/);
     assert.match(peeked.content[0].text, /tool:bash/);
+
+    // That holder runs without this package, so it publishes no journal, and the
+    // tool says so instead of inventing a live feed.
+    const liveless = await listTool.execute("t2b", { action: "live", sessionFile: env.sessionFile }, undefined, undefined, ctx);
+    assert.match(liveless.content[0].text, /publishes no live journal/);
     // peeking a path no process here holds is refused, not guessed at.
     const stranger = await listTool.execute("t3", { action: "peek", sessionFile: "/etc/passwd" }, undefined, undefined, ctx);
     assert.match(stranger.content[0].text, /No pi process here holds/);
@@ -249,8 +256,9 @@ test("the panel command opens a card module and a TUI component", async () => {
     assert.equal(claim.payload.placement, "panel");
     assert.equal(claim.payload.entry, "./web/sessions.ts");
     const state = claim.payload.props();
-    assert.equal(typeof state.holds, "object");
+    assert.ok(Array.isArray(state.targets), "the card is handed the runs to list");
     assert.equal(state.guard, "block");
+    assert.ok(state.liveDir.endsWith("live"), "and where the live journals live");
     opened.dispose?.();
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

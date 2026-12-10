@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.0
+
+The run says what it is doing, so nothing has to guess.
+
+- **Live claims**: a pi run writes `<agent dir>/live/<session id>.lock.json`
+  (pid, mode, host, folder, model, heartbeat) and removes it on exit. Anything
+  else can now tell who holds a session file exactly, on any platform, for
+  sessions opened with `-c`, `-r` or `/resume` included.
+- **Live journal**: `<agent dir>/live/<session id>.ndjson`, one short record per
+  turn, tool call, result and reply chunk. Bounded and rotating; a clean exit
+  deletes it.
+- **The panel follows a run instead of polling its file**: selecting a run tails
+  its journal from a cursor, so the view appends what just happened at the pace
+  that run publishes. The session file is still re-read occasionally for size and
+  history, and a run that publishes nothing still falls back to its newest turns.
+- **Ticker above the composer** (`ctx.ui.setWidget`): the last thing each live run
+  did, in one line, while it does it.
+- **`external_sessions action: "live"`** hands an agent the same journal.
+- **Stale claims are named**: a lock whose heartbeat went quiet, or whose pid no
+  longer exists, is stale — shown as stale in the panel, and no longer blocking
+  writes. Two claims on one file are reported as a collision.
+- **Config**: `journal`, `deltas`, `heartbeatMs` beside `guard`, `refreshMs` and
+  `extraSessionDirs`.
+- **End-to-end proof**: `scripts/e2e-live-check.mjs` starts a real `pi --mode rpc`
+  that names no session in its argv, and shows a second real pi finding it,
+  reading its records, and dropping it once it is killed.
+
 ## 0.1.0
 
 First release.

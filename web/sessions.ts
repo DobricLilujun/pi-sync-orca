@@ -2,54 +2,80 @@
 // Self-contained single module: no imports, erasable TypeScript only, and no
 // syntax older Safari cannot parse — Pi Web serves this file to the browser as
 // it is written.
+//
+// Why it moves: Pi Web re-reads the extension's `props()` after any message the
+// card sends, so the card asks (`sync`) on a timer. Each answer carries only the
+// live-journal records written since the last one, appended to the window the
+// extension keeps — a run is watched at the pace it publishes, not by re-reading
+// its session file.
 
 type GuardMode = "block" | "warn" | "off";
+type RecordKind = "start" | "end" | "note" | "turn" | "user" | "assistant" | "delta" | "tool" | "result" | "settled";
 
-type HoldView = {
-  pid: number;
-  sessionId: string;
+type WatchTarget = {
+  key: string;
   sessionFile: string;
+  sessionId: string;
+  pid: number;
   project: string;
-  cwd?: string;
   mode?: string;
+  model?: string;
+  /** Heartbeat age for a live run; 0 for one found only in the process table. */
   mtimeMs: number;
-  sizeBytes: number;
+  stale: boolean;
+  collision?: boolean;
+  live: boolean;
   isCurrent: boolean;
 };
 
+type LiveRow = {
+  at: string;
+  t: RecordKind;
+  text: string;
+  name?: string;
+  ok?: boolean;
+};
+
+type LiveView = {
+  sessionFile: string;
+  rows: LiveRow[];
+  truncated: boolean;
+  rotated: boolean;
+  stale: boolean;
+  model?: string;
+};
+
 type TranscriptRow = {
-  id: string;
-  kind: "user" | "assistant" | "thinking" | "tool" | "notice";
+  kind: string;
   text: string;
   toolName?: string;
   timestamp?: string;
-  truncated: boolean;
 };
 
 type SessionPeek = {
   sessionFile: string;
-  sessionId: string;
   cwd?: string;
   name?: string;
   model?: string;
-  sizeBytes: number;
   mtimeMs: number;
   rows: TranscriptRow[];
   hasOlder: boolean;
-  unreadableLines: number;
 };
 
 type State = {
   generatedAt: number;
   guard: GuardMode;
   sessionsDirs: string[];
+  liveDir: string;
+  liveAvailable: boolean;
   procReadable: boolean;
   configError?: string;
   selfSessionFile?: string;
   selfHeld: boolean;
   selfHolder?: { pid: number; mode?: string };
-  holds: HoldView[];
-  selectedFile?: string;
+  targets: WatchTarget[];
+  selectedKey?: string;
+  live?: LiveView;
   peek?: SessionPeek;
   notice?: { level: "info" | "success" | "warning" | "error"; text: string };
   watching: boolean;
@@ -80,7 +106,10 @@ html, body, #card { height: 100%; margin: 0; padding: 0 !important; overflow: hi
 .es-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .es-btn:hover { background: var(--bg-hover); }
 .es-btn.is-on { border-color: var(--accent); color: var(--accent); }
-.es-select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.es-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.es-seg button { border: 0; border-right: 1px solid var(--border); background: transparent; color: var(--text-muted); padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.es-seg button:last-child { border-right: 0; }
+.es-seg button.is-on { background: var(--accent); color: var(--bg); }
 .es-body { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; overflow: auto; flex: 1; min-height: 0; }
 .es-notice { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-panel); }
 .es-notice.warning { border-color: var(--warning); color: var(--warning); }
@@ -92,21 +121,31 @@ html, body, #card { height: 100%; margin: 0; padding: 0 !important; overflow: hi
 .es-row:hover { background: var(--bg-hover); }
 .es-row.is-selected { border-color: var(--accent); background: var(--bg-selected); }
 .es-row.is-current { border-color: var(--danger); }
+.es-row.is-stale { opacity: 0.68; }
 .es-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
+.es-dot.argv { background: var(--text-dim); }
+.es-dot.stale { background: var(--warning); }
 .es-row.is-current .es-dot { background: var(--danger); }
 .es-proj { font-weight: 550; }
 .es-meta { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .es-path { font-family: var(--card-mono); font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.es-pill { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.es-pill.live { border-color: var(--success); color: var(--success); }
+.es-pill.warn { border-color: var(--warning); color: var(--warning); }
 .es-empty { padding: 14px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-muted); }
-.es-peek { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0; }
-.es-peek-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
-.es-rows { padding: 6px 10px 10px; }
+.es-detail { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.es-detail-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.es-rows { padding: 6px 10px 10px; overflow: auto; }
 .es-r { display: flex; gap: 8px; padding: 3px 0; align-items: baseline; }
-.es-k { flex: none; width: 84px; color: var(--text-dim); font-size: 11px; text-transform: lowercase; }
+.es-k { flex: none; width: 92px; color: var(--text-dim); font-size: 11px; font-family: var(--card-mono); }
+.es-k.turn { color: var(--accent); }
+.es-k.tool { color: var(--text); }
+.es-k.result.bad { color: var(--danger); }
 .es-t { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
 .es-t.mono { font-family: var(--card-mono); font-size: 11.5px; color: var(--text-muted); }
-.es-hint { padding: 14px 12px; color: var(--text-muted); line-height: 1.5; }
-.es-foot { padding: 6px 12px 10px; color: var(--text-dim); font-size: 11px; }
+.es-t.dim { color: var(--text-muted); }
+.es-hint { padding: 6px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.es-foot { padding: 6px 12px 10px; color: var(--text-dim); font-size: 11px; flex: none; }
 `;
 
 /** Clear a node the way every browser in scope can do it. */
@@ -136,12 +175,21 @@ function icon(path: string): SVGElement {
 }
 
 const ICON_REFRESH = "M20 12a8 8 0 1 1-2.6-5.9M20 4v4h-4";
-const ICON_COPY = "M9 9h10v10H9zM5 15V5h10";
 const ICON_ASK = "M12 3v12m0 0 4-4m-4 4-4-4M4 21h16";
+const ICON_STOP = "M6 6h12v12H6z";
+
+function clockOf(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 function relativeTime(ms: number): string {
   if (!ms) return "";
-  const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 5) return "now";
   if (seconds < 60) return `${seconds}s ago`;
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
@@ -150,210 +198,213 @@ function relativeTime(ms: number): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-function formatSize(bytes: number): string {
-  if (!bytes) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
 export default function externalSessionsCard(initial: Card) {
   let card = initial;
+
   const style = el("style");
   style.textContent = CSS;
   document.head.appendChild(style);
 
   const root = el("div", "es");
-  const body = el("div", "es-body");
   const head = el("div", "es-head");
   const title = el("div", "es-title", "External pi sessions");
   const count = el("div", "es-count", "");
   const spacer = el("div", "es-spacer");
-  const guardSelect = document.createElement("select");
-  guardSelect.className = "es-select";
+  const guardSeg = el("span", "es-seg");
   for (const value of ["block", "warn", "off"]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = `guard: ${value}`;
-    guardSelect.appendChild(option);
+    const btn = el("button", undefined, value);
+    btn.type = "button";
+    btn.dataset.value = value;
+    btn.title =
+      value === "block"
+        ? "Refuse anything that would write to a session another pi process holds"
+        : value === "warn"
+          ? "Warn, then send anyway"
+          : "No guard: this package only watches";
+    btn.onclick = () => card.send({ type: "guard", value });
+    guardSeg.appendChild(btn);
   }
-  guardSelect.onchange = () => card.send({ type: "guard", value: guardSelect.value });
   const watchBtn = el("button", "es-btn", "Watching");
-  watchBtn.onclick = () => card.send({ type: "watch", on: !(card.props?.watching ?? true) });
+  watchBtn.type = "button";
+  watchBtn.onclick = () => card.send({ type: "watch", on: !(card.props ? card.props.watching : true) });
   const refreshBtn = el("button", "es-btn");
+  refreshBtn.type = "button";
   refreshBtn.append(icon(ICON_REFRESH), el("span", undefined, "Refresh"));
-  refreshBtn.onclick = () => {
-    stopped = false;
-    card.send({ type: "sync" });
-  };
-  head.append(title, count, spacer, guardSelect, watchBtn, refreshBtn);
-  root.append(head, body);
+  refreshBtn.onclick = () => card.send({ type: "sync" });
+  head.append(title, count, spacer, guardSeg, watchBtn, refreshBtn);
+
+  const body = el("div", "es-body");
+  const foot = el("div", "es-foot", "");
+  root.append(head, body, foot);
   card.el.appendChild(root);
 
-  let stopped = false;
+  /** Whether the live list was scrolled to its bottom, so appending keeps up. */
+  let followLive = true;
+
+  function targetRow(state: State, target: WatchTarget): HTMLElement {
+    const row = el("div", `es-row${state.selectedKey === target.key ? " is-selected" : ""}${target.isCurrent ? " is-current" : ""}${target.stale ? " is-stale" : ""}`);
+    const dot = el("span", `es-dot${target.stale ? " stale" : target.live ? "" : " argv"}`);
+    dot.title = target.stale
+      ? "This run's heartbeat went quiet: it probably died without saying so"
+      : target.live
+        ? "Publishes a live journal: this row is exact"
+        : "Found in the process table: it publishes nothing, so it is only visible while it runs";
+    row.appendChild(dot);
+    row.appendChild(el("span", "es-proj", target.project));
+    row.appendChild(el("span", "es-meta", `pid ${target.pid}${target.mode ? ` · ${target.mode}` : ""}`));
+    if (target.isCurrent) row.appendChild(el("span", "es-pill warn", "THIS SESSION"));
+    if (target.collision) row.appendChild(el("span", "es-pill warn", "CLAIMED TWICE"));
+    if (target.live) row.appendChild(el("span", "es-pill live", target.stale ? `quiet ${relativeTime(target.mtimeMs)}` : `live ${relativeTime(target.mtimeMs)}`));
+    else row.appendChild(el("span", "es-pill", "argv"));
+    const path = el("div", "es-path", target.sessionFile);
+    row.appendChild(path);
+    row.onclick = () => {
+      followLive = true;
+      card.send({ type: "select", key: target.key });
+    };
+    return row;
+  }
+
+  function liveDetail(state: State, live: LiveView, target: WatchTarget): HTMLElement {
+    const detail = el("div", "es-detail");
+    const headRow = el("div", "es-detail-head");
+    headRow.appendChild(el("span", "es-proj", target.project));
+    headRow.appendChild(
+      el("span", "es-meta", `pid ${target.pid}${target.mode ? ` · ${target.mode}` : ""}${live.model ? ` · ${live.model}` : ""}${live.stale ? " · quiet" : ""}`),
+    );
+    headRow.appendChild(el("span", "es-spacer"));
+    const askBtn = el("button", "es-btn");
+    askBtn.type = "button";
+    askBtn.append(icon(ICON_ASK), el("span", undefined, "Ask agent"));
+    askBtn.title = "Hand this run and what it is doing to the agent of this session";
+    askBtn.onclick = () => card.send({ type: "tell-agent", key: target.key });
+    const stopBtn = el("button", "es-btn");
+    stopBtn.type = "button";
+    stopBtn.append(icon(ICON_STOP), el("span", undefined, "Stop here"));
+    stopBtn.title = "Stop watching this run (the run itself is untouched)";
+    stopBtn.onclick = () => card.send({ type: "clear" });
+    headRow.append(askBtn, stopBtn);
+    detail.append(headRow, el("div", "es-path", live.sessionFile));
+
+    const rows = el("div", "es-rows");
+    rows.addEventListener("scroll", () => {
+      followLive = rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 30;
+    });
+    for (const row of live.rows) {
+      const bad = row.t === "result" && row.ok === false;
+      const line = el("div", "es-r");
+      const key = el("span", `es-k ${row.t}${bad ? " bad" : ""}`, row.name ? `${row.t} ${row.name}` : row.t);
+      key.title = row.at;
+      line.appendChild(key);
+      const isMono = row.t === "tool" || row.t === "result" || row.t === "note" || row.t === "start" || row.t === "end";
+      line.appendChild(el("span", `es-t${isMono ? " mono" : row.t === "delta" || row.t === "assistant" ? " dim" : ""}`, row.text || clockOf(row.at)));
+      rows.appendChild(line);
+    }
+    detail.appendChild(rows);
+    if (live.truncated) detail.appendChild(el("div", "es-hint", "Older live records were dropped: this run is older than the journal's window."));
+    else detail.appendChild(el("div", "es-hint", "This run publishes its own journal, so the list below is what it did, in order, as it did it."));
+    if (followLive) {
+      // Wait for the rows to be laid out, then keep up with the run.
+      setTimeout(() => {
+        rows.scrollTop = rows.scrollHeight;
+      }, 0);
+    }
+    return detail;
+  }
+
+  function peekDetail(peek: SessionPeek): HTMLElement {
+    const detail = el("div", "es-detail");
+    const headRow = el("div", "es-detail-head");
+    headRow.appendChild(el("span", "es-proj", peek.name ?? peek.sessionFile.split("/").pop() ?? peek.sessionFile));
+    headRow.appendChild(el("span", "es-meta", `${peek.cwd ?? "?"}${peek.model ? ` · ${peek.model}` : ""}`));
+    detail.append(headRow, el("div", "es-path", peek.sessionFile));
+    const rows = el("div", "es-rows");
+    for (const row of peek.rows) {
+      const line = el("div", "es-r");
+      const key = el("span", "es-k", row.toolName ? `${row.kind} ${row.toolName}` : row.kind);
+      if (row.timestamp) key.title = row.timestamp;
+      line.appendChild(key);
+      line.appendChild(el("span", "es-t", row.text));
+      rows.appendChild(line);
+    }
+    detail.appendChild(rows);
+    detail.appendChild(
+      el("div", "es-hint", "That pi runs without pi-sync-orca, so it publishes nothing: this is the newest turns on disk, read again on each refresh."),
+    );
+    return detail;
+  }
+
+  function render(state: State): void {
+    clearNode(body);
+    count.textContent = `${state.targets.length} run${state.targets.length === 1 ? "" : "s"}`;
+    for (const btn of Array.prototype.slice.call(guardSeg.children) as HTMLButtonElement[]) {
+      btn.className = btn.dataset.value === state.guard ? "is-on" : "";
+    }
+    watchBtn.textContent = state.watching ? "Watching" : "Paused";
+    watchBtn.className = `es-btn${state.watching ? " is-on" : ""}`;
+
+    if (state.notice) body.appendChild(el("div", `es-notice ${state.notice.level}`, state.notice.text));
+    if (state.configError) body.appendChild(el("div", "es-notice warning", state.configError));
+    if (state.selfHeld && state.selfHolder) {
+      body.appendChild(
+        el(
+          "div",
+          "es-selfheld",
+          `This session is held by pid ${state.selfHolder.pid}${state.selfHolder.mode ? ` (--mode ${state.selfHolder.mode})` : ""}. Writes from here are ${
+            state.guard === "block" ? "refused" : state.guard === "warn" ? "allowed with a warning" : "allowed"
+          }.`,
+        ),
+      );
+    }
+    if (!state.liveAvailable && !state.procReadable) {
+      body.appendChild(
+        el("div", "es-notice error", `Nothing is readable here: neither ${state.liveDir} nor a process table. The empty list says nothing about where pi is running.`),
+      );
+      return;
+    }
+
+    const list = el("div", "es-list");
+    for (const target of state.targets) list.appendChild(targetRow(state, target));
+    if (state.targets.length === 0) {
+      list.appendChild(
+        el("div", "es-empty", "No pi process outside this one says what it holds. A pi opened with -c, -r or /resume, running without pi-sync-orca, cannot be seen."),
+      );
+    }
+    body.appendChild(list);
+
+    if (state.selectedKey) {
+      const target = state.targets.find((item) => item.key === state.selectedKey);
+      if (state.live && target && state.live.sessionFile === target.key) body.appendChild(liveDetail(state, state.live, target));
+      else if (state.peek) body.appendChild(peekDetail(state.peek));
+    }
+
+    const fresh = state.targets.filter((target) => target.live && !target.stale).length;
+    const argv = state.targets.length - fresh;
+    foot.textContent = `${fresh} live${argv ? ` · ${argv} from the process table` : ""} · guard ${state.guard} · ${state.liveDir}`;
+    schedule();
+  }
+
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Pi Web re-reads props after a message from the card, so the card asks. */
   function schedule(): void {
     if (timer !== undefined) clearTimeout(timer);
-    const every = card.props?.refreshMs ?? FALLBACK_REFRESH_MS;
-    timer = setTimeout(() => {
-      if (stopped) return;
-      if (card.props?.watching !== false) card.send({ type: "sync" });
-      schedule();
-    }, Math.max(500, every));
+    const every = card.props ? card.props.refreshMs : FALLBACK_REFRESH_MS;
+    timer = setTimeout(() => card.send({ type: "sync" }), Math.max(500, every));
   }
 
-  function noticeBar(state: State): HTMLElement | null {
-    if (!state.procReadable) {
-      const box = el("div", "es-notice warning");
-      box.textContent = "This host has no readable process table, so an empty list here means \"cannot see\", not \"nothing is running\".";
-      return box;
-    }
-    if (state.selfHeld && state.selfHolder) {
-      const box = el("div", "es-selfheld");
-      box.append(
-        el(
-          "span",
-          undefined,
-          `This session file is held by another pi process (pid ${state.selfHolder.pid}${state.selfHolder.mode ? `, --mode ${state.selfHolder.mode}` : ""}). Writing here would fork its branch.` +
-            (state.guard === "block" ? " Writes are refused." : state.guard === "warn" ? " Writes warn only." : " The guard is off."),
-        ),
-      );
-      return box;
-    }
-    if (state.configError) return el("div", "es-notice warning", state.configError);
-    if (state.notice) return el("div", `es-notice ${state.notice.level}`, state.notice.text);
-    return null;
-  }
-
-  function holdRow(state: State, hold: HoldView): HTMLElement {
-    const row = el("div", `es-row${hold.isCurrent ? " is-current" : ""}${state.selectedFile === hold.sessionFile ? " is-selected" : ""}`);
-    row.append(el("span", "es-dot"));
-    const main = el("div");
-    main.style.minWidth = "0";
-    main.style.flex = "1";
-    main.append(
-      el(
-        "div",
-        "es-proj",
-        `${hold.project}${hold.mode ? ` · ${hold.mode}` : ""} · pid ${hold.pid}`,
-      ),
-    );
-    main.append(el("div", "es-meta", `${relativeTime(hold.mtimeMs)} · ${formatSize(hold.sizeBytes)}${hold.isCurrent ? " · this session" : ""}`));
-    main.append(el("div", "es-path", hold.sessionFile));
-    row.append(main);
-    row.onclick = () => card.send({ type: "select", sessionFile: hold.sessionFile });
-    return row;
-  }
-
-  function peekBlock(state: State): HTMLElement | null {
-    const peek = state.peek;
-    if (!peek || state.selectedFile !== peek.sessionFile) return null;
-    const box = el("div", "es-peek");
-    const bar = el("div", "es-peek-head");
-    bar.append(el("div", "es-title", peek.name ?? peek.sessionId.slice(0, 8)));
-    const meta: string[] = [];
-    if (peek.cwd) meta.push(peek.cwd);
-    if (peek.model) meta.push(peek.model);
-    meta.push(`${formatSize(peek.sizeBytes)} · last write ${relativeTime(peek.mtimeMs)}`);
-    bar.append(el("div", "es-meta", meta.join("  ·  ")));
-    bar.append(el("div", "es-spacer"));
-
-    const copyBtn = el("button", "es-btn");
-    copyBtn.append(icon(ICON_COPY), el("span", undefined, "Copy path"));
-    copyBtn.onclick = () => {
-      const path = peek.sessionFile;
-      const area = document.createElement("textarea");
-      area.value = path;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      try {
-        document.execCommand("copy");
-      } catch {
-        // A denied clipboard leaves the path in the row's title, which is enough.
-      }
-      area.remove();
-      copyBtn.textContent = "Copied";
-      setTimeout(() => {
-        clearNode(copyBtn);
-      copyBtn.append(icon(ICON_COPY), el("span", undefined, "Copy path"));
-      }, 1200);
-    };
-
-    const askBtn = el("button", "es-btn");
-    askBtn.append(icon(ICON_ASK), el("span", undefined, "Ask agent"));
-    askBtn.onclick = () => card.send({ type: "tell-agent", sessionFile: peek.sessionFile });
-    const closeBtn = el("button", "es-btn", "Close");
-    closeBtn.onclick = () => card.send({ type: "clear" });
-    bar.append(askBtn, copyBtn, closeBtn);
-
-    const rows = el("div", "es-rows");
-    if (peek.hasOlder) rows.append(el("div", "es-meta", `… older turns left out · showing the last ${peek.rows.length}`));
-    for (const row of peek.rows) {
-      const line = el("div", "es-r");
-      line.append(el("div", "es-k", row.toolName ? `${row.kind}:${row.toolName}` : row.kind));
-      const text = el("div", `es-t${row.kind === "tool" || row.kind === "thinking" ? " mono" : ""}`, row.text === "" && row.kind === "thinking" ? "(thinking)" : row.text);
-      line.append(text);
-      rows.append(line);
-    }
-    if (peek.unreadableLines > 0) rows.append(el("div", "es-meta", `${peek.unreadableLines} line(s) could not be read — the file is being written right now.`));
-    box.append(bar, rows);
-    return box;
-  }
-
-  function render(): void {
-    const state = card.props;
-    clearNode(body);
-    if (!state) {
-      body.append(el("div", "es-hint", "Loading…"));
-      count.textContent = "";
-      return;
-    }
-    count.textContent = state.holds.length === 0 ? "" : String(state.holds.length);
-    guardSelect.value = state.guard;
-    watchBtn.textContent = state.watching ? "Watching" : "Paused";
-    watchBtn.classList.toggle("is-on", state.watching);
-
-    const bar = noticeBar(state);
-    if (bar) body.append(bar);
-
-    if (state.holds.length === 0) {
-      const empty = el("div", "es-empty");
-      empty.textContent = "No pi process outside this session names a session file it holds.";
-      body.append(empty);
-      const hint = el("div", "es-hint");
-      hint.textContent =
-        "pi-sync-orca watches every pi started with --session or --session-id under " +
-        state.sessionsDirs.join(" and ") +
-        " — Orca runs, another terminal, a script. A pi opened with -c, -r or /resume never says which file it holds, so it cannot appear here. The newest turns of whichever run you pick appear below, read from disk, without touching it.";
-      body.append(hint);
-    } else {
-      const list = el("div", "es-list");
-      for (const hold of state.holds) list.append(holdRow(state, hold));
-      body.append(list);
-      const peek = peekBlock(state);
-      if (peek) body.append(peek);
-      else body.append(el("div", "es-hint", "Pick a run above to read its newest turns."));
-    }
-
-    body.append(el("div", "es-foot", `guard: ${state.guard} · /orca-sessions · /orca-allow 15 · /orca-guard block|warn|off`));
-  }
-
-  render();
   schedule();
 
   return {
     update(next: Card) {
       card = next;
-      render();
+      const state = card.props;
+      if (state) render(state);
+      else schedule();
     },
     dispose() {
-      stopped = true;
       if (timer !== undefined) clearTimeout(timer);
-      root.remove();
+      timer = undefined;
     },
   };
 }
