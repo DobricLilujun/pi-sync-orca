@@ -98,8 +98,15 @@ Pi Web tracks only the sessions it holds in its own process, and upstream keeps 
 ```bash
 npm install
 npm run typecheck
-npm test
-node scripts/live-check.mjs   # what the scan sees on this machine, right now
+npm test                     # 30 tests: the scan, the reader, the guard, the panel
+node scripts/live-check.mjs  # what the scan sees on this machine, right now
+node scripts/e2e-rpc-check.mjs
 ```
+
+`e2e-rpc-check.mjs` is the honest one. It starts a real process whose argv holds a
+session file, opens a real `pi --mode rpc` session on that same file with this
+extension loaded, and sends a prompt over the wire — the path Pi Web itself uses.
+pi answers `{"disposition":"handled"}`: the prompt was refused. Kill the holder,
+send it again, and it is not refused. No mocks, no model, no network.
 
 MIT licensed.

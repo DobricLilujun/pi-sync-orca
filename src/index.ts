@@ -221,10 +221,18 @@ export default function (pi: ExtensionAPI) {
   // ---- the panel: a live list, and the newest turns of the one you pick
 
   async function openPanel(ctx: ExtensionContext): Promise<void> {
-    if (ctx.mode === "json") {
-      // A non-interactive host gets the same answer in text.
+    if (ctx.mode !== "tui") {
+      // A host with no component surface (rpc, json, a script) gets the same
+      // answer in text rather than a panel that cannot be drawn.
       const list = holds(true);
-      ctx.ui.notify(list.length === 0 ? "No pi process elsewhere holds a session." : list.map((hold) => `pid ${hold.pid}  ${hold.sessionFile}`).join("\n"), "info");
+      if (list.length === 0) {
+        ctx.ui.notify("No pi process outside this one holds a session file right now.", "info");
+        return;
+      }
+      ctx.ui.notify(
+        list.map((hold) => `pid ${hold.pid}  ${hold.sessionFile}${hold.mode ? `  (--mode ${hold.mode})` : ""}`).join("\n"),
+        "info",
+      );
       return;
     }
     if (panel) {
