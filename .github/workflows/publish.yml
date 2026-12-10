@@ -44,6 +44,22 @@ jobs:
             exit 1
           fi
 
+      # What npm matches a Trusted Publisher against. Non-secret claims; printed so
+      # a refused publish can be compared with what is configured on npm's side.
+      - name: Show the OIDC identity npm will see
+        run: |
+          response=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sigstore")
+          token=$(printf '%s' "$response" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).value))')
+          payload=${token#*.}; payload=${payload%%.*}
+          node -e '
+            const b64 = process.argv[1].replace(/-/g, "+").replace(/_/g, "/");
+            const claims = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+            for (const key of ["event_name", "repository", "ref", "ref_type", "workflow_ref", "job_workflow_ref", "environment"]) {
+              console.log((claims[key] ?? "(none)").padStart(2), key, "=", claims[key] ?? "(none)");
+            }
+          ' "$payload"
+
       # Trusted publishing (OIDC): npm authenticates this workflow itself, so no
       # token lives in the repository. npm refuses 2FA-bypass tokens for direct
       # publishing, so do not add NPM_TOKEN back — point the package's Trusted
