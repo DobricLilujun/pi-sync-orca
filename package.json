@@ -1,0 +1,60 @@
+{
+  "name": "pi-sync-orca",
+  "version": "0.1.0",
+  "description": "See Orca's and any external `pi --session` run inside Pi Web: live read-only transcript, session list, and a guard that refuses concurrent writes to a session another pi process already holds.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Lujun LI",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "orca",
+    "pi-web",
+    "session",
+    "observability"
+  ],
+  "files": [
+    "index.ts",
+    "src",
+    "web",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "main": "index.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
+    "@types/node": "^25",
+    "jiti": "^2.7.0",
+    "typebox": "1.3.27",
+    "typescript": "^5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DobricLilujun/pi-sync-orca.git"
+  },
+  "homepage": "https://github.com/DobricLilujun/pi-sync-orca#readme",
+  "bugs": {
+    "url": "https://github.com/DobricLilujun/pi-sync-orca/issues"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.mjs\"",
+    "typecheck": "tsc --noEmit"
+  }
+}
