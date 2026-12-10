@@ -43,6 +43,8 @@ import {
 
 /** The status line's own slot in the extension bar. */
 const STATUS_KEY = "pi-sync-orca";
+/** How often an idle session refreshes the status bar so new Orca runs appear on their own. */
+const STATUS_POLL_MS = 5000;
 /** How long `/orca-allow` keeps writes open in this session. */
 const ALLOW_MINUTES_DEFAULT = 15;
 
@@ -71,6 +73,23 @@ export default function (pi: ExtensionAPI) {
   /** Set by `/orca-allow`: writes are this session's business again, briefly. */
   let allowWritesUntil = Number.NEGATIVE_INFINITY;
   let panel: SessionsPanelController | null = null;
+  let statusTimer: ReturnType<typeof setInterval> | undefined;
+  let lastStatusText: string | undefined;
+  let lastWidgetHeld = false;
+
+  function stopStatusPoll(): void {
+    if (statusTimer !== undefined) {
+      clearInterval(statusTimer);
+      statusTimer = undefined;
+    }
+  }
+
+  function startStatusPoll(ctx: ExtensionContext): void {
+    stopStatusPoll();
+    if (ctx.mode !== "tui") return;
+    statusTimer = setInterval(() => updateStatus(ctx), STATUS_POLL_MS);
+    statusTimer.unref();
+  }
 
   function reloadConfig(): void {
     settings = readConfig(agentDir);
@@ -89,18 +108,38 @@ export default function (pi: ExtensionAPI) {
     return findHoldForSession(holds(), ctx.sessionManager.getSessionFile());
   }
 
-  /** The live count, in the extension status bar. */
+  /** The live count, in the extension status bar (plus a banner widget when THIS session is held). */
   function updateStatus(ctx: ExtensionContext): void {
     const list = holds();
     const held = findHoldForSession(list, ctx.sessionManager.getSessionFile());
-    if (list.length === 0) {
-      ctx.ui.setStatus(STATUS_KEY, undefined);
-      return;
+    let nextText: string | undefined;
+    if (list.length > 0) {
+      const projects = list.map((hold) => {
+        const folder = hold.processCwd && hold.processCwd !== "/" ? hold.processCwd : readSessionCwd(hold.sessionFile) ?? hold.processCwd;
+        return projectLabelFor(hold.sessionFile, folder);
+      });
+      const shown = projects.slice(0, 2).join(", ");
+      const more = projects.length > 2 ? ` +${projects.length - 2}` : "";
+      nextText = held ? `⚠ held by pid ${held.pid}` : `${list.length} pi elsewhere: ${shown}${more}`;
     }
-    const projects = list.map((hold) => projectLabelFor(hold.sessionFile, hold.processCwd));
-    const shown = projects.slice(0, 2).join(", ");
-    const more = projects.length > 2 ? ` +${projects.length - 2}` : "";
-    ctx.ui.setStatus(STATUS_KEY, held ? `⚠ held by pid ${held.pid}` : `${list.length} pi elsewhere: ${shown}${more}`);
+    if (nextText !== lastStatusText) {
+      lastStatusText = nextText;
+      ctx.ui.setStatus(STATUS_KEY, nextText);
+    }
+    const isHeld = held !== undefined;
+    if (isHeld !== lastWidgetHeld || isHeld) {
+      lastWidgetHeld = isHeld;
+      if (typeof ctx.ui.setWidget === "function") {
+        ctx.ui.setWidget(
+          STATUS_KEY,
+          held
+            ? [
+                `⚠ External pi (pid ${held.pid}${held.mode ? `, --mode ${held.mode}` : ""}) holds this session file — writes here are ${settings.config.guard === "block" ? "blocked" : settings.config.guard}. Run /orca-sessions to watch live.`,
+              ]
+            : undefined,
+        );
+      }
+    }
   }
 
   // ---- the guard: a session another process holds is not written to from here
@@ -304,7 +343,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     reloadConfig();
+    lastStatusText = undefined;
+    lastWidgetHeld = false;
     updateStatus(ctx);
+    startStatusPoll(ctx);
     const hold = selfHold(ctx);
     if (!hold) return;
     ctx.ui.notify(
@@ -315,6 +357,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("turn_start", (_event, ctx) => updateStatus(ctx));
   pi.on("agent_settled", (_event, ctx) => updateStatus(ctx));
   pi.on("session_shutdown", () => {
+    stopStatusPoll();
     panel?.dispose();
     panel = null;
   });
