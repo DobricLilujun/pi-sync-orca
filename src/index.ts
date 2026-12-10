@@ -165,7 +165,12 @@ export default function (pi: ExtensionAPI) {
       if (params.action === "list") {
         if (list.length === 0) {
           return {
-            content: [{ type: "text", text: "No pi process outside this one is holding a session file right now." }],
+            content: [
+              {
+                type: "text",
+                text: "No pi process outside this one names a session file on its command line. A pi opened with -c, -r or /resume holds a file without saying which, so it cannot be listed here.",
+              },
+            ],
             details: { holds: [] },
           };
         }
@@ -226,7 +231,7 @@ export default function (pi: ExtensionAPI) {
       // answer in text rather than a panel that cannot be drawn.
       const list = holds(true);
       if (list.length === 0) {
-        ctx.ui.notify("No pi process outside this one holds a session file right now.", "info");
+        ctx.ui.notify("No pi process outside this one names a session file on its command line.", "info");
         return;
       }
       ctx.ui.notify(

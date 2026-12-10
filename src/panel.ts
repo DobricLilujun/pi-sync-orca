@@ -327,7 +327,8 @@ export class SessionsTuiComponent implements Component {
     }
     lines.push("");
     if (state.holds.length === 0) {
-      lines.push(theme.fg("muted", "No pi process outside this one is holding a session right now."));
+      lines.push(theme.fg("muted", "No pi process outside this one names a session it holds."));
+      lines.push(theme.fg("dim", "A pi opened with -c, -r or /resume says nothing about its file on the command line, so it cannot appear here."));
     }
     for (const hold of state.holds.slice(0, TUI_ROW_LIMIT)) {
       const mark = hold.isCurrent ? theme.fg("error", "!") : theme.fg("success", "•");

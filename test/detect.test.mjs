@@ -105,6 +105,23 @@ test("--session-id resolves to the newest matching file under a sessions directo
   }
 });
 
+test("--session also accepts an id, whole or partial, the way pi does", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-sync-orca-id-"));
+  try {
+    const project = path.join(dir, "--home-dev-work--");
+    await fs.mkdir(project, { recursive: true });
+    const file = path.join(project, `2026-06-06T06-06-06-000Z_${ORCA_ID}.jsonl`);
+    await fs.writeFile(file, "{}");
+    assert.equal(extractSessionFileFromArgv(["pi", "--session", ORCA_ID], [dir]), file);
+    // A hand-typed prefix of the id, which is how people actually open a run.
+    assert.equal(extractSessionFileFromArgv(["pi", "--session", "01a257cb"], [dir]), file);
+    // An id that matches nothing is unknown, not guessed.
+    assert.equal(extractSessionFileFromArgv(["pi", "--session", "zzzz"], [dir]), undefined);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("extractSessionIdFromFilePath reads pi's file name and falls back to the header", () => {
   assert.equal(extractSessionIdFromFilePath(FILE_A), ORCA_ID);
   const header = JSON.stringify({ type: "session", version: 3, id: ORCA_ID, timestamp: "x", cwd: "/x" });

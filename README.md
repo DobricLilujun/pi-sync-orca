@@ -83,11 +83,15 @@ Where `/proc` cannot be read the scan returns nothing, and the panel says so out
 
 ## Limits, stated plainly
 
-- **Needs a readable process table.** Detection works on Linux. On macOS and Windows the package still loads and the panel still opens, but it can see nothing; it says "no readable process table" instead of "no runs".
-- **A pi started without `--session` cannot be mapped to a file** from its command line — plain `pi`, `pi -c`, `pi --resume` without a path. Orca always passes `--session`, which is the case this exists for.
-- **The guard protects the session it runs inside.** It cannot stop a shell command or another program from writing that file, and it cannot stop an editor you open yourself.
-- **Pi Web's sidebar is Pi Web's.** This package cannot put a dot on a session row in someone else's UI; it tells you inside the session, where it can.
-- **A rename done through Pi Web's session API is not covered**, since that write path bypasses pi's extension events.
+- **What can be identified.** A process counts when its argv names pi and a session: `--session <path>`, `--session <full or partial id>`, or `--session-id <id>`. That covers an orchestrated host such as Orca and a hand-typed `pi --session 01a257cb`.
+- **What cannot.** `pi -c`, `pi -r`, plain `pi` then `/resume`: those open a session without ever naming the file on the command line, and pi leaves no record of who has it open. They are simply not listed — and the panel and the tool say that in those words rather than implying the machine is quiet.
+- **Needs a readable process table.** Detection works on Linux. On macOS and Windows the package still loads, the commands still run, and the panel says "no readable process table" instead of "no runs".
+- **The guard protects the session it runs inside.** It refuses this session's prompts, compaction, fork, resume and tree navigation. It cannot stop a shell command, an editor, or a different program from writing that file, and it cannot stop the *other* process from writing — only pi itself could.
+- **A rename through Pi Web's session API is not covered**, since that write path bypasses pi's extension events.
+
+## Where this should really live
+
+The clean fix for two processes appending to one `.jsonl` is a lock inside pi, which would protect the CLI, Orca and Pi Web at once. This package is what is possible *today* with pi's extension API and a process table: it makes the common orchestrated case visible and safe, and it is honest about the cases it cannot see. If pi ever records "this session is open elsewhere" in a public way, `pi-sync-orca` will read that instead of guessing from argv — the scan is one function behind one interface.
 
 ## Why a package rather than a Pi Web change
 

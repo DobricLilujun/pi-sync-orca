@@ -322,13 +322,13 @@ export default function externalSessionsCard(initial: Card) {
 
     if (state.holds.length === 0) {
       const empty = el("div", "es-empty");
-      empty.textContent = "No pi process outside this session is holding a session file right now.";
+      empty.textContent = "No pi process outside this session names a session file it holds.";
       body.append(empty);
       const hint = el("div", "es-hint");
       hint.textContent =
         "pi-sync-orca watches every pi started with --session or --session-id under " +
         state.sessionsDirs.join(" and ") +
-        " — Orca runs, another terminal, a script. The newest turns of whichever one you pick appear here, read from disk, without touching that run.";
+        " — Orca runs, another terminal, a script. A pi opened with -c, -r or /resume never says which file it holds, so it cannot appear here. The newest turns of whichever run you pick appear below, read from disk, without touching it.";
       body.append(hint);
     } else {
       const list = el("div", "es-list");

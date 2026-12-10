@@ -187,10 +187,21 @@ export function readSessionHeader(sessionFile: string): string | undefined {
 /** Find `<anything>_<id>.jsonl` under a session directory, newest first. */
 export function findSessionFileById(sessionDir: string, sessionId: string, statMtimeMs?: (file: string) => number): string | undefined {
   if (!SESSION_ID.test(sessionId)) return undefined;
-  const suffix = `_${sessionId.toLowerCase()}.jsonl`;
+  return findSessionFileBySuffix(sessionDir, sessionId.toLowerCase(), statMtimeMs);
+}
+
+/**
+ * Find a session file whose id starts with `suffix`, newest first. The suffix may
+ * be a whole id or the few characters a person typed after `--session`: pi
+ * accepts a partial id there, so a scan that only understood whole paths would
+ * miss exactly the sessions a human opened by hand.
+ */
+export function findSessionFileBySuffix(sessionDir: string, suffix: string, statMtimeMs?: (file: string) => number): string | undefined {
+  const wanted = suffix.toLowerCase();
+  if (wanted === "" || wanted.length < 4) return undefined;
   const found: string[] = [];
   const walk = (dir: string, depth: number): void => {
-    if (depth > 3 || found.length >= 8) return;
+    if (depth > 3 || found.length >= 16) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -199,8 +210,16 @@ export function findSessionFileById(sessionDir: string, sessionId: string, statM
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full, depth + 1);
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith(suffix)) found.push(full);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      // pi's own name is `<timestamp>_<id>.jsonl`; the id is what a partial match
+      // looks at, so a stray folder name cannot be mistaken for a session.
+      const stem = entry.name.slice(0, -".jsonl".length);
+      const id = stem.slice(stem.lastIndexOf("_") + 1).toLowerCase();
+      if (id.startsWith(wanted)) found.push(full);
     }
   };
   walk(path.resolve(sessionDir), 0);
@@ -235,9 +254,19 @@ export function extractSessionFileFromArgv(
 
   if (flags.session !== undefined && flags.session !== "") {
     const raw = flags.session;
-    // A relative `--session` is relative to the process's own folder, not to
-    // this one; without a readable cwd there is no honest answer, and guessing
-    // would claim the wrong file.
+    // `--session` takes a file path or an id: pi itself accepts a partial id
+    // there, which is how people open a session by hand. An id is resolved by
+    // name inside the sessions directories, never by guessing a path.
+    if (!raw.includes(path.sep) && !raw.endsWith(".jsonl")) {
+      for (const dir of dirs) {
+        const file = findSessionFileBySuffix(dir, raw);
+        if (file) return file;
+      }
+      return undefined;
+    }
+    // A relative path is relative to the process's own folder, not to this one;
+    // without a readable cwd there is no honest answer, and guessing would claim
+    // the wrong file.
     const file = path.isAbsolute(raw) ? path.resolve(raw) : processCwd ? path.resolve(processCwd, raw) : undefined;
     if (!file || !file.endsWith(".jsonl")) return undefined;
     if (!dirs.some((dir) => isInside(dir, file))) return undefined;
