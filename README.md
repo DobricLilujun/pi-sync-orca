@@ -132,11 +132,17 @@ npm install
 npm run typecheck
 npm test                     # 47 tests: the live layer, the scan, the reader, the guard, the panel
 node scripts/live-check.mjs  # what this machine shows right now, live claims and argv alike
+node scripts/repro-double-writer.mjs   # the harm itself, against pi's own SessionManager
 node scripts/e2e-rpc-check.mjs
 node scripts/e2e-live-check.mjs
 ```
 
 `e2e-live-check.mjs` is the honest one for this version. It starts a real `pi --mode rpc` whose command line names no session at all, so nothing about it could be learned from the process table; a second real pi then finds it by its own claim, marks it live, and reads the records it published. Kill the first run and ask again: it is no longer presented as live. No mocks, no model, no network.
+
+`repro-double-writer.mjs` measures why the package exists: it opens one session file
+twice through pi's own `SessionManager` and appends from each. The file forks, and
+entries end up on a branch the next resume does not show — with no signal to either
+run that the other exists.
 
 `e2e-rpc-check.mjs` does the same for the guard: a held session answers a prompt with `{"disposition":"handled"}` — refused — and the same prompt goes through once the holder is gone.
 
