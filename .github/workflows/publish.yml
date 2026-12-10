@@ -44,7 +44,9 @@ jobs:
             exit 1
           fi
 
+      # Trusted publishing (OIDC): npm authenticates this workflow itself, so no
+      # token lives in the repository. npm refuses 2FA-bypass tokens for direct
+      # publishing, so do not add NPM_TOKEN back — point the package's Trusted
+      # Publisher at this repository and this file instead.
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
